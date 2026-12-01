@@ -19,6 +19,8 @@ CREATE TABLE readings (
   solar_mw  DOUBLE PRECISION NOT NULL,
   wind_mw   DOUBLE PRECISION NOT NULL,
   hydro_mw  DOUBLE PRECISION NOT NULL,
+  file_path TEXT,
+  scanner   TEXT,
   UNIQUE (region_id, ts)
 );
 
@@ -28,7 +30,9 @@ CREATE TABLE balancing_plans (
   horizon_hours INT NOT NULL,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
   summary       JSONB NOT NULL,
-  steps         JSONB NOT NULL
+  steps         JSONB NOT NULL,
+  file_path     TEXT,
+  scanner       TEXT
 );
 
 INSERT INTO regions (code, name, solar_cap_mw, wind_cap_mw, hydro_cap_mw, peak_demand_mw, battery_mw, battery_mwh, thermal_cap_mw) VALUES

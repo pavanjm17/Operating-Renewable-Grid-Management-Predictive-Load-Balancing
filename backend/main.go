@@ -152,7 +152,8 @@ func listRegions(w http.ResponseWriter, r *http.Request) {
 func overview(w http.ResponseWriter, r *http.Request) {
 	rows, err := db.QueryContext(r.Context(), `
 		SELECT DISTINCT ON (g.region_id) g.region_id, r.code, r.name, g.ts, g.demand_mw,
-		       g.solar_mw, g.wind_mw, g.hydro_mw, r.battery_mw, r.thermal_cap_mw
+		       g.solar_mw, g.wind_mw, g.hydro_mw, r.battery_mw, r.thermal_cap_mw,
+		       g.file_path, g.scanner
 		FROM readings g JOIN regions r ON r.id = g.region_id
 		ORDER BY g.region_id, g.ts DESC`)
 	if err != nil {
@@ -171,12 +172,14 @@ func overview(w http.ResponseWriter, r *http.Request) {
 		HydroMW        float64   `json:"hydro_mw"`
 		RenewableShare float64   `json:"renewable_share"`
 		Status         string    `json:"status"`
+		FilePath       *string   `json:"file_path"`
+		Scanner        *string   `json:"scanner"`
 	}
 	out := []Row{}
 	for rows.Next() {
 		var x Row
 		var bat, th float64
-		if err := rows.Scan(&x.RegionID, &x.Code, &x.Name, &x.Time, &x.DemandMW, &x.SolarMW, &x.WindMW, &x.HydroMW, &bat, &th); err != nil {
+		if err := rows.Scan(&x.RegionID, &x.Code, &x.Name, &x.Time, &x.DemandMW, &x.SolarMW, &x.WindMW, &x.HydroMW, &bat, &th, &x.FilePath, &x.Scanner); err != nil {
 			fail(w, 500, err.Error())
 			return
 		}
@@ -329,8 +332,10 @@ func plan(reg Region, pts []Point) ([]Step, Summary) {
 
 func createPlan(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		RegionID int `json:"region_id"`
-		Hours    int `json:"hours"`
+		RegionID int    `json:"region_id"`
+		Hours    int    `json:"hours"`
+		FilePath string `json:"file_path"`
+		Scanner  string `json:"scanner"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.RegionID == 0 {
 		fail(w, 400, "body: {region_id, hours}")
@@ -352,21 +357,28 @@ func createPlan(w http.ResponseWriter, r *http.Request) {
 	steps, sum := plan(reg, pts)
 	sj, _ := json.Marshal(sum)
 	stj, _ := json.Marshal(steps)
+	var planFilePath, planScanner *string
+	if in.FilePath != "" {
+		planFilePath = &in.FilePath
+	}
+	if in.Scanner != "" {
+		planScanner = &in.Scanner
+	}
 	var id int64
 	var created time.Time
 	err = db.QueryRowContext(r.Context(),
-		`INSERT INTO balancing_plans (region_id, horizon_hours, summary, steps) VALUES ($1,$2,$3,$4) RETURNING id, created_at`,
-		reg.ID, in.Hours, sj, stj).Scan(&id, &created)
+		`INSERT INTO balancing_plans (region_id, horizon_hours, summary, steps, file_path, scanner) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, created_at`,
+		reg.ID, in.Hours, sj, stj, planFilePath, planScanner).Scan(&id, &created)
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 201, map[string]any{"id": id, "region_id": reg.ID, "horizon_hours": in.Hours, "created_at": created, "summary": sum, "steps": steps})
+	writeJSON(w, 201, map[string]any{"id": id, "region_id": reg.ID, "horizon_hours": in.Hours, "created_at": created, "summary": sum, "steps": steps, "file_path": in.FilePath, "scanner": in.Scanner})
 }
 
 func listPlans(w http.ResponseWriter, r *http.Request) {
 	rows, err := db.QueryContext(r.Context(),
-		`SELECT p.id, p.region_id, r.name, p.horizon_hours, p.created_at, p.summary
+		`SELECT p.id, p.region_id, r.name, p.horizon_hours, p.created_at, p.summary, p.file_path, p.scanner
 		 FROM balancing_plans p JOIN regions r ON r.id=p.region_id ORDER BY p.id DESC LIMIT 20`)
 	if err != nil {
 		fail(w, 500, err.Error())
@@ -380,11 +392,12 @@ func listPlans(w http.ResponseWriter, r *http.Request) {
 		var name string
 		var created time.Time
 		var sum json.RawMessage
-		if err := rows.Scan(&id, &rid, &name, &hrs, &created, &sum); err != nil {
+		var filePath, scanner *string
+		if err := rows.Scan(&id, &rid, &name, &hrs, &created, &sum, &filePath, &scanner); err != nil {
 			fail(w, 500, err.Error())
 			return
 		}
-		out = append(out, map[string]any{"id": id, "region_id": rid, "region_name": name, "horizon_hours": hrs, "created_at": created, "summary": sum})
+		out = append(out, map[string]any{"id": id, "region_id": rid, "region_name": name, "horizon_hours": hrs, "created_at": created, "summary": sum, "file_path": filePath, "scanner": scanner})
 	}
 	writeJSON(w, 200, out)
 }
@@ -397,6 +410,8 @@ func ingestReading(w http.ResponseWriter, r *http.Request) {
 		SolarMW  float64   `json:"solar_mw"`
 		WindMW   float64   `json:"wind_mw"`
 		HydroMW  float64   `json:"hydro_mw"`
+		FilePath string    `json:"file_path"`
+		Scanner  string    `json:"scanner"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.RegionID == 0 || in.DemandMW <= 0 {
 		fail(w, 400, "body: {region_id, ts, demand_mw, solar_mw, wind_mw, hydro_mw}")
@@ -405,11 +420,19 @@ func ingestReading(w http.ResponseWriter, r *http.Request) {
 	if in.TS.IsZero() {
 		in.TS = time.Now().UTC().Truncate(time.Hour)
 	}
+	var filePath, scanner *string
+	if in.FilePath != "" {
+		filePath = &in.FilePath
+	}
+	if in.Scanner != "" {
+		scanner = &in.Scanner
+	}
 	_, err := db.ExecContext(r.Context(), `
-		INSERT INTO readings (region_id, ts, demand_mw, solar_mw, wind_mw, hydro_mw) VALUES ($1,$2,$3,$4,$5,$6)
+		INSERT INTO readings (region_id, ts, demand_mw, solar_mw, wind_mw, hydro_mw, file_path, scanner) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 		ON CONFLICT (region_id, ts) DO UPDATE SET demand_mw=EXCLUDED.demand_mw, solar_mw=EXCLUDED.solar_mw,
-		  wind_mw=EXCLUDED.wind_mw, hydro_mw=EXCLUDED.hydro_mw`,
-		in.RegionID, in.TS, in.DemandMW, in.SolarMW, in.WindMW, in.HydroMW)
+		  wind_mw=EXCLUDED.wind_mw, hydro_mw=EXCLUDED.hydro_mw,
+		  file_path=EXCLUDED.file_path, scanner=EXCLUDED.scanner`,
+		in.RegionID, in.TS, in.DemandMW, in.SolarMW, in.WindMW, in.HydroMW, filePath, scanner)
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
