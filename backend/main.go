@@ -90,6 +90,7 @@ func main() {
 	mux.HandleFunc("POST /api/v1/readings", ingestReading)
 	mux.HandleFunc("POST /api/v1/balancing/plans", createPlan)
 	mux.HandleFunc("GET /api/v1/balancing/plans", listPlans)
+	mux.HandleFunc("GET /api/v1/knowledge-graph", knowledgeGraphHandler)
 
 	log.Println("listening on :" + port)
 	log.Fatal(http.ListenAndServe(":"+port, cors(mux)))
@@ -400,6 +401,270 @@ func listPlans(w http.ResponseWriter, r *http.Request) {
 		out = append(out, map[string]any{"id": id, "region_id": rid, "region_name": name, "horizon_hours": hrs, "created_at": created, "summary": sum, "file_path": filePath, "scanner": scanner})
 	}
 	writeJSON(w, 200, out)
+}
+
+// ---------------------------------------------------------------------------
+// Knowledge Graph
+// ---------------------------------------------------------------------------
+
+// KGNode represents a vertex in the knowledge graph.
+type KGNode struct {
+	ID         string         `json:"id"`
+	Type       string         `json:"type"` // "region" | "energy_type" | "plan"
+	Label      string         `json:"label"`
+	Properties map[string]any `json:"properties,omitempty"`
+}
+
+// KGEdge represents a directed relationship between two nodes.
+type KGEdge struct {
+	Source     string         `json:"source"`
+	Target     string         `json:"target"`
+	Relation   string         `json:"relation"`
+	Properties map[string]any `json:"properties,omitempty"`
+}
+
+// KnowledgeGraph is the full graph payload returned by the endpoint.
+type KnowledgeGraph struct {
+	Nodes      []KGNode `json:"nodes"`
+	Edges      []KGEdge `json:"edges"`
+	NodeCount  int      `json:"node_count"`
+	EdgeCount  int      `json:"edge_count"`
+	Density    float64  `json:"edge_node_ratio"`
+}
+
+func knowledgeGraphHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	// ── 1. Load all regions ──────────────────────────────────────────────────
+	rows, err := db.QueryContext(ctx, `SELECT `+regionCols+` FROM regions ORDER BY id`)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	defer rows.Close()
+	var regions []Region
+	for rows.Next() {
+		reg, err := scanRegion(rows)
+		if err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		regions = append(regions, reg)
+	}
+	rows.Close()
+
+	// ── 2. Load recent avg output per region (last 24 h) ────────────────────
+	type regionActivity struct {
+		AvgSolar float64
+		AvgWind  float64
+		AvgHydro float64
+	}
+	activity := map[int]regionActivity{}
+	aRows, err := db.QueryContext(ctx, `
+		SELECT region_id,
+		       AVG(solar_mw)  AS avg_solar,
+		       AVG(wind_mw)   AS avg_wind,
+		       AVG(hydro_mw)  AS avg_hydro
+		FROM readings
+		WHERE ts > now() - interval '24 hours'
+		GROUP BY region_id`)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	defer aRows.Close()
+	for aRows.Next() {
+		var rid int
+		var a regionActivity
+		if err := aRows.Scan(&rid, &a.AvgSolar, &a.AvgWind, &a.AvgHydro); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		activity[rid] = a
+	}
+	aRows.Close()
+
+	// ── 3. Load recent balancing plans (last 20) ────────────────────────────
+	type planRow struct {
+		ID        int64
+		RegionID  int
+		HorizonHr int
+		CreatedAt time.Time
+	}
+	pRows, err := db.QueryContext(ctx,
+		`SELECT id, region_id, horizon_hours, created_at FROM balancing_plans ORDER BY id DESC LIMIT 20`)
+	if err != nil {
+		fail(w, 500, err.Error())
+		return
+	}
+	defer pRows.Close()
+	var plans []planRow
+	for pRows.Next() {
+		var p planRow
+		if err := pRows.Scan(&p.ID, &p.RegionID, &p.HorizonHr, &p.CreatedAt); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		plans = append(plans, p)
+	}
+	pRows.Close()
+
+	// ── 4. Build nodes ───────────────────────────────────────────────────────
+	var nodes []KGNode
+	var edges []KGEdge
+
+	// Fixed energy-type nodes (shared across all regions)
+	energyTypes := []string{"Solar", "Wind", "Hydro", "Thermal", "Battery"}
+	for _, et := range energyTypes {
+		nodes = append(nodes, KGNode{
+			ID:    "et:" + et,
+			Type:  "energy_type",
+			Label: et,
+		})
+	}
+
+	// Region nodes
+	for _, reg := range regions {
+		nodeID := "region:" + reg.Code
+		nodes = append(nodes, KGNode{
+			ID:    nodeID,
+			Type:  "region",
+			Label: reg.Name,
+			Properties: map[string]any{
+				"code":            reg.Code,
+				"solar_cap_mw":    reg.SolarCapMW,
+				"wind_cap_mw":     reg.WindCapMW,
+				"hydro_cap_mw":    reg.HydroCapMW,
+				"thermal_cap_mw":  reg.ThermalCapMW,
+				"battery_mw":      reg.BatteryMW,
+				"battery_mwh":     reg.BatteryMWh,
+				"peak_demand_mw":  reg.PeakDemandMW,
+			},
+		})
+
+		// ── 5a. Capacity edges: region → energy_type ────────────────────────
+		edges = append(edges,
+			KGEdge{Source: nodeID, Target: "et:Solar", Relation: "has_solar",
+				Properties: map[string]any{"capacity_mw": reg.SolarCapMW}},
+			KGEdge{Source: nodeID, Target: "et:Wind", Relation: "has_wind",
+				Properties: map[string]any{"capacity_mw": reg.WindCapMW}},
+			KGEdge{Source: nodeID, Target: "et:Hydro", Relation: "has_hydro",
+				Properties: map[string]any{"capacity_mw": reg.HydroCapMW}},
+			KGEdge{Source: nodeID, Target: "et:Thermal", Relation: "has_thermal",
+				Properties: map[string]any{"capacity_mw": reg.ThermalCapMW}},
+			KGEdge{Source: nodeID, Target: "et:Battery", Relation: "has_battery",
+				Properties: map[string]any{"capacity_mw": reg.BatteryMW, "capacity_mwh": reg.BatteryMWh}},
+		)
+
+		// ── 5b. Activity edges: region → energy_type when avg > 10% cap ─────
+		if act, ok := activity[reg.ID]; ok {
+			if reg.SolarCapMW > 0 && act.AvgSolar/reg.SolarCapMW > 0.10 {
+				edges = append(edges, KGEdge{
+					Source: nodeID, Target: "et:Solar", Relation: "active_solar",
+					Properties: map[string]any{"avg_output_mw": math.Round(act.AvgSolar*10) / 10},
+				})
+			}
+			if reg.WindCapMW > 0 && act.AvgWind/reg.WindCapMW > 0.10 {
+				edges = append(edges, KGEdge{
+					Source: nodeID, Target: "et:Wind", Relation: "active_wind",
+					Properties: map[string]any{"avg_output_mw": math.Round(act.AvgWind*10) / 10},
+				})
+			}
+			if reg.HydroCapMW > 0 && act.AvgHydro/reg.HydroCapMW > 0.10 {
+				edges = append(edges, KGEdge{
+					Source: nodeID, Target: "et:Hydro", Relation: "active_hydro",
+					Properties: map[string]any{"avg_output_mw": math.Round(act.AvgHydro*10) / 10},
+				})
+			}
+		}
+	}
+
+	// Plan nodes + plan→region edges
+	for _, p := range plans {
+		planNodeID := "plan:" + strconv.FormatInt(p.ID, 10)
+		nodes = append(nodes, KGNode{
+			ID:    planNodeID,
+			Type:  "plan",
+			Label: "Plan #" + strconv.FormatInt(p.ID, 10),
+			Properties: map[string]any{
+				"horizon_hours": p.HorizonHr,
+				"created_at":    p.CreatedAt,
+			},
+		})
+		// plan → region
+		for _, reg := range regions {
+			if reg.ID == p.RegionID {
+				edges = append(edges, KGEdge{
+					Source:   planNodeID,
+					Target:   "region:" + reg.Code,
+					Relation: "plan_for",
+					Properties: map[string]any{"horizon_hours": p.HorizonHr},
+				})
+				break
+			}
+		}
+	}
+
+	// ── 5c. Cross-region similarity edges ───────────────────────────────────
+	// similar_demand: peak demand within 20% of each other
+	for i := 0; i < len(regions); i++ {
+		for j := i + 1; j < len(regions); j++ {
+			a, b := regions[i], regions[j]
+			lo := math.Min(a.PeakDemandMW, b.PeakDemandMW)
+			hi := math.Max(a.PeakDemandMW, b.PeakDemandMW)
+			if lo > 0 && hi/lo <= 1.20 {
+				edges = append(edges, KGEdge{
+					Source:   "region:" + a.Code,
+					Target:   "region:" + b.Code,
+					Relation: "similar_demand",
+					Properties: map[string]any{
+						"demand_a_mw": a.PeakDemandMW,
+						"demand_b_mw": b.PeakDemandMW,
+					},
+				})
+			}
+		}
+	}
+
+	// dominant_renewable: regions that share the same dominant renewable source
+	// (highest installed capacity among Solar/Wind/Hydro)
+	dominant := func(reg Region) string {
+		if reg.SolarCapMW >= reg.WindCapMW && reg.SolarCapMW >= reg.HydroCapMW {
+			return "Solar"
+		}
+		if reg.WindCapMW >= reg.HydroCapMW {
+			return "Wind"
+		}
+		return "Hydro"
+	}
+	for i := 0; i < len(regions); i++ {
+		for j := i + 1; j < len(regions); j++ {
+			a, b := regions[i], regions[j]
+			if dominant(a) == dominant(b) {
+				edges = append(edges, KGEdge{
+					Source:   "region:" + a.Code,
+					Target:   "region:" + b.Code,
+					Relation: "shares_dominant_renewable",
+					Properties: map[string]any{"dominant": dominant(a)},
+				})
+			}
+		}
+	}
+
+	// ── 6. Assemble and return ───────────────────────────────────────────────
+	nc := len(nodes)
+	ec := len(edges)
+	ratio := 0.0
+	if nc > 0 {
+		ratio = math.Round(float64(ec)/float64(nc)*100) / 100
+	}
+	writeJSON(w, 200, KnowledgeGraph{
+		Nodes:     nodes,
+		Edges:     edges,
+		NodeCount: nc,
+		EdgeCount: ec,
+		Density:   ratio,
+	})
 }
 
 func ingestReading(w http.ResponseWriter, r *http.Request) {
