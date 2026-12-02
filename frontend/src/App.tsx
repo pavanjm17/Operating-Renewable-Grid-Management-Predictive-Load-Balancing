@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Area, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { api, OverviewRow, Plan, Point, Region } from "./api";
+import { api, KnowledgeGraph, OverviewRow, Plan, Point, Region } from "./api";
 
 const mw = (v: number) => Math.round(v).toLocaleString("en-IN");
 const hhmm = (iso: string) =>
@@ -15,6 +15,8 @@ export default function App() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [kg, setKg] = useState<KnowledgeGraph | null>(null);
+  const [kgBusy, setKgBusy] = useState(false);
 
   useEffect(() => {
     Promise.all([api.regions(), api.overview()])
@@ -34,6 +36,13 @@ export default function App() {
     try { setPlan(await api.createPlan(regionId, hours)); setError(""); }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
+  };
+
+  const loadKg = async () => {
+    setKgBusy(true);
+    try { setKg(await api.knowledgeGraph()); setError(""); }
+    catch (e) { setError((e as Error).message); }
+    finally { setKgBusy(false); }
   };
 
   const chart = points.map((p) => ({ t: hhmm(p.time), Demand: Math.round(p.demand_mw), Solar: Math.round(p.solar_mw), Wind: Math.round(p.wind_mw), Hydro: Math.round(p.hydro_mw) }));
@@ -116,6 +125,37 @@ export default function App() {
           </div>
         </section>
       )}
+      <section aria-label="Knowledge graph">
+        <div className="toolbar">
+          <h2>Knowledge Graph</h2>
+          <button onClick={loadKg} disabled={kgBusy}>{kgBusy ? "Loading…" : "Build knowledge graph"}</button>
+        </div>
+        {kg && (
+          <>
+            <dl className="summary">
+              <div><dt>Nodes</dt><dd>{kg.node_count}</dd></div>
+              <div><dt>Edges</dt><dd>{kg.edge_count}</dd></div>
+              <div><dt>Edge / node ratio</dt><dd>{kg.edge_node_ratio.toFixed(2)}</dd></div>
+            </dl>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Source</th><th>Relation</th><th>Target</th></tr>
+                </thead>
+                <tbody>
+                  {kg.edges.map((e, i) => (
+                    <tr key={i}>
+                      <td>{kg.nodes.find((n) => n.id === e.source)?.label ?? e.source}</td>
+                      <td><span className="pill balanced">{e.relation}</span></td>
+                      <td>{kg.nodes.find((n) => n.id === e.target)?.label ?? e.target}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </section>
     </main>
   );
 }
