@@ -28,13 +28,3 @@ button:disabled { opacity:.6; cursor:wait; }
 .summary div { background:#fff; border:1px solid var(--line); border-radius:6px; padding:12px 14px; }
 .summary dt { color:#555b78; font-size:.85rem; } .summary dd { margin:0; font-size:1.4rem; font-weight:600; }
 .error { background:#fbe9e6; color:var(--red); border:1px solid var(--red); padding:10px 14px; border-radius:6px; margin-bottom:12px; }
-
-header { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
-:root[data-theme="dark"] { --ink:#e8eaf4; --paper:#141726; --line:#2c3150; color-scheme: dark; }
-[data-theme="dark"] .table-wrap, [data-theme="dark"] .chart, [data-theme="dark"] .summary div, [data-theme="dark"] select { background:#1c2036; color:var(--ink); }
-[data-theme="dark"] th { background:#232843; }
-[data-theme="dark"] tr.active td { background:#3a3220; }
-[data-theme="dark"] button { background:#e8eaf4; color:#141726; border-color:#e8eaf4; }
-[data-theme="dark"] header p, [data-theme="dark"] .summary dt { color:#a4a9c4; }
-[data-theme="dark"] .bar { background:#2c3150; }
-[data-theme="dark"] .error { background:#3a1f1b; }

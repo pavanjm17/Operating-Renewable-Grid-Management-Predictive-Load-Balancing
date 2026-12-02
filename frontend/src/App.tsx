@@ -15,11 +15,6 @@ export default function App() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [dark, setDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
-
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
-  }, [dark]);
 
   useEffect(() => {
     Promise.all([api.regions(), api.overview()])
@@ -46,13 +41,8 @@ export default function App() {
   return (
     <main>
       <header>
-        <div>
-          <h1>Grid balancer</h1>
-          <p>Renewable output against forecast demand, state by state. Times in IST.</p>
-        </div>
-        <button onClick={() => setDark(!dark)} aria-label="Switch between light and dark mode">
-          {dark ? "Light mode" : "Dark mode"}
-        </button>
+        <h1>Grid balancer</h1>
+        <p>Renewable output against forecast demand, state by state. Times in IST.</p>
       </header>
 
       {error && <div className="error" role="alert">{error}</div>}
@@ -89,7 +79,7 @@ export default function App() {
         <div className="chart">
           <ResponsiveContainer width="100%" height={320}>
             <ComposedChart data={chart}>
-              <CartesianGrid stroke={dark ? "#2c3150" : "#d9dce3"} strokeDasharray="3 3" />
+              <CartesianGrid stroke="#d9dce3" strokeDasharray="3 3" />
               <XAxis dataKey="t" interval={Math.ceil(chart.length / 12)} />
               <YAxis tickFormatter={(v) => `${v / 1000}k`} />
               <Tooltip />
@@ -97,7 +87,7 @@ export default function App() {
               <Area type="monotone" dataKey="Solar" stackId="r" stroke="#e8a317" fill="#f6d77a" />
               <Area type="monotone" dataKey="Wind" stackId="r" stroke="#2a8c82" fill="#8fd0c8" />
               <Area type="monotone" dataKey="Hydro" stackId="r" stroke="#2f5d9e" fill="#9bb8e3" />
-              <Line type="monotone" dataKey="Demand" stroke={dark ? "#e8eaf4" : "#1b1f3b"} strokeWidth={2.5} dot={false} />
+              <Line type="monotone" dataKey="Demand" stroke="#1b1f3b" strokeWidth={2.5} dot={false} />
             </ComposedChart>
           </ResponsiveContainer>
         </div>
