@@ -17,6 +17,11 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [kg, setKg] = useState<KnowledgeGraph | null>(null);
   const [kgBusy, setKgBusy] = useState(false);
+  const [dark, setDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+  }, [dark]);
 
   useEffect(() => {
     Promise.all([api.regions(), api.overview()])
@@ -50,8 +55,17 @@ export default function App() {
   return (
     <main>
       <header>
-        <h1>Grid balancer</h1>
-        <p>Renewable output against forecast demand, state by state. Times in IST.</p>
+        <div className="header-text">
+          <h1>Grid balancer</h1>
+          <p>Renewable output against forecast demand, state by state. Times in IST.</p>
+        </div>
+        <button
+          className="theme-toggle"
+          onClick={() => setDark((d) => !d)}
+          aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
+        >
+          {dark ? "☀ Light" : "☾ Dark"}
+        </button>
       </header>
 
       {error && <div className="error" role="alert">{error}</div>}
