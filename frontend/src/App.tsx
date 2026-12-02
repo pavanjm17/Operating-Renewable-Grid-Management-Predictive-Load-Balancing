@@ -52,6 +52,28 @@ export default function App() {
 
   const chart = points.map((p) => ({ t: hhmm(p.time), Demand: Math.round(p.demand_mw), Solar: Math.round(p.solar_mw), Wind: Math.round(p.wind_mw), Hydro: Math.round(p.hydro_mw) }));
 
+  const downloadPlanCsv = () => {
+    if (!plan) return;
+    const header = ["Hour", "Net load MW", "Battery MW", "Thermal MW", "Curtailed MW", "Battery charge MWh", "Action"];
+    const rows = plan.steps.map((s) => [
+      hhmm(s.time),
+      Math.round(s.net_load_mw),
+      Math.round(s.battery_mw),
+      Math.round(s.thermal_mw),
+      Math.round(s.curtailed_mw),
+      Math.round(s.soc_mwh),
+      s.action,
+    ]);
+    const csv = [header, ...rows].map((r) => r.join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `balancing-plan-${plan.id}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <main>
       <header>
@@ -118,7 +140,10 @@ export default function App() {
 
       {plan && (
         <section aria-label="Balancing plan">
-          <h2>Balancing plan</h2>
+          <div className="toolbar">
+            <h2>Balancing plan</h2>
+            <button onClick={downloadPlanCsv}>Download CSV</button>
+          </div>
           <dl className="summary">
             <div><dt>Renewable share</dt><dd>{Math.round(plan.summary.renewable_share * 100)}%</dd></div>
             <div><dt>Thermal needed</dt><dd>{mw(plan.summary.thermal_mwh)} MWh</dd></div>
